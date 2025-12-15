@@ -1,0 +1,32 @@
+@import 'tailwindcss';
+@plugin 'daisyui' {
+	themes: dark --default;
+}
+
+@layer base {
+	@theme {
+		--font-sans: 'HPSimplified', system-ui, sans-serif;
+	}
+
+	@font-face {
+		font-family: 'HPSimplified';
+		src: url('/fonts/HPSimplified.ttf') format('truetype');
+
+		font-weight: 400;
+		font-style: normal;
+		font-display: swap;
+	}
+
+	@keyframes slide-up {
+		from {
+			transform: translateY(100%);
+		}
+		to {
+			transform: translateY(0);
+		}
+	}
+
+	.animate-slide-up {
+		animation: slide-up 0.3s ease-out;
+	}
+}

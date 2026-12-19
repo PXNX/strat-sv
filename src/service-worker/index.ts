@@ -1,16 +1,18 @@
 /// <reference types="@sveltejs/kit" />
-import { build, files, version } from '$service-worker';
+import { version } from '$app/env';
+import { assets, immutable, prerendered } from '$app/manifest';
+import { asset } from '$app/paths';
 
-// Create a unique cache name for this deployment
+// Unique cache per deployment.
 const CACHE = `cache-${version}`;
 
 const ASSETS = [
-	...build, // the app itself
-	...files // everything in `static`
+	...immutable.map(({ path }) => path), // the app itself
+	...assets.map(({ path }) => asset(path)), // everything in `static`
+	...prerendered.map(({ path }) => path) // prerendered pages
 ];
 
 self.addEventListener('install', (event) => {
-	// Create a new cache and add all files to it
 	async function addFilesToCache() {
 		const cache = await caches.open(CACHE);
 		await cache.addAll(ASSETS);
@@ -20,12 +22,9 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-	// Remove previous cached data from disk
 	async function deleteOldCaches() {
 		for (const key of await caches.keys()) {
-			if (key !== CACHE) {
-				await caches.delete(key);
-			}
+			if (key !== CACHE) await caches.delete(key);
 		}
 	}
 
@@ -33,31 +32,22 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-	// ignore POST requests etc
-	if (event.request.method !== 'GET') {
-		return;
-	}
+	if (event.request.method !== 'GET') return;
 
 	async function respond() {
 		const url = new URL(event.request.url);
 		const cache = await caches.open(CACHE);
 
-		// `build`/`files` can always be served from the cache
+		// App assets are immutable and can always come from the cache.
 		if (ASSETS.includes(url.pathname)) {
 			const response = await cache.match(url.pathname);
-
-			if (response) {
-				return response;
-			}
+			if (response) return response;
 		}
 
-		// for everything else, try the network first, but
-		// fall back to the cache if we're offline
+		// Everything else: network first, cache as offline fallback.
 		try {
 			const response = await fetch(event.request);
 
-			// if we're offline, fetch can return a value that is not a Response
-			// instead of throwing - and we can't pass this non-Response to respondWith
 			if (!(response instanceof Response)) {
 				throw new Error('invalid response from fetch');
 			}
@@ -69,13 +59,7 @@ self.addEventListener('fetch', (event) => {
 			return response;
 		} catch (err) {
 			const response = await cache.match(event.request);
-
-			if (response) {
-				return response;
-			}
-
-			// if there's no cache, then just error out
-			// as there is nothing we can do to respond to this request
+			if (response) return response;
 			throw err;
 		}
 	}

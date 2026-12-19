@@ -16,6 +16,8 @@ export default ts.config(
 	...svelte.configs['flat/prettier'],
 	{
 		languageOptions: {
+			ecmaVersion: 'latest',
+			sourceType: 'module',
 			globals: {
 				...globals.browser,
 				...globals.node

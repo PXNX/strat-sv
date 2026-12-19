@@ -1,7 +1,8 @@
 // src/lib/server/gameTick.ts
-import { db } from '$lib/server/db';
-import { games, nations, divisions, trainingQueue, provinces } from '$lib/server/schema';
+import { db } from '#lib/server/db.ts';
+import { games, nations, divisions, trainingQueue, provinces } from '#lib/server/schema.ts';
 import { eq, and, lte } from 'drizzle-orm';
+import { tickNation } from '#lib/game/logic.ts';
 
 /**
  * Process a game tick - called periodically (e.g., every minute)
@@ -42,59 +43,12 @@ export async function processGameTick(gameId: string) {
 /**
  * Process nation-level updates
  */
-async function processNationTick(nation: any) {
-	const updates: any = {};
-
-	// Generate political power (1 per tick)
-	updates.politicalPower = nation.politicalPower + 1;
-
+async function processNationTick(nation: typeof nations.$inferSelect) {
 	// Generate manpower (100 per tick per owned province)
 	const ownedProvinces = await db.select().from(provinces).where(eq(provinces.nationId, nation.id));
 
-	updates.manpower = nation.manpower + ownedProvinces.length * 100;
+	const updates = tickNation(nation, ownedProvinces.length);
 
-	// Process equipment production
-	const stockpile = nation.equipmentStockpile || {
-		infantry_equipment: 0,
-		artillery: 0,
-		tanks: 0,
-		planes: 0,
-		ships: 0
-	};
-
-	const allocation = nation.productionAllocation || {
-		infantry_equipment: 50,
-		artillery: 20,
-		tanks: 20,
-		planes: 10,
-		ships: 0
-	};
-
-	// Each military factory produces equipment based on allocation
-	const totalMilFactories = nation.milFactories || 0;
-
-	// Production rates (equipment per factory per tick)
-	const productionRates: Record<string, number> = {
-		infantry_equipment: 10, // Fast to produce
-		artillery: 2,
-		tanks: 1,
-		planes: 0.5,
-		ships: 0.2
-	};
-
-	const newStockpile = { ...stockpile };
-
-	for (const [equipmentType, allocationPercent] of Object.entries(allocation)) {
-		const factoriesAssigned = (totalMilFactories * allocationPercent) / 100;
-		const productionRate = productionRates[equipmentType] || 1;
-		const produced = Math.floor(factoriesAssigned * productionRate);
-
-		newStockpile[equipmentType] = (newStockpile[equipmentType] || 0) + produced;
-	}
-
-	updates.equipmentStockpile = newStockpile;
-
-	// Apply updates
 	await db.update(nations).set(updates).where(eq(nations.id, nation.id));
 }
 

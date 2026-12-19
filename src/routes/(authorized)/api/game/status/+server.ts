@@ -1,22 +1,27 @@
-// src/routes/api/game/status/+server.ts
-import { json } from '@sveltejs/kit';
+// src/routes/(authorized)/api/game/status/+server.ts
+
 import type { RequestHandler } from './$types';
-import { db } from '$lib/server/db';
+import { db } from '#lib/server/db.ts';
 import { eq } from 'drizzle-orm';
-import * as schema from '$lib/server/schema';
+import * as schema from '#lib/server/schema.ts';
+import { logEvent } from '#lib/server/telemetry.ts';
+
+const VALID_STATUSES = ['lobby', 'running', 'paused', 'finished'];
 
 export const POST: RequestHandler = async ({ request, locals }) => {
-	const user = locals.user!;
+	if (!locals.user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
 
 	const { gameId, status } = await request.json();
 
-	try {
-		const game = await db.query.games.findFirst({
-			where: eq(schema.games.id, gameId)
-		});
+	if (!VALID_STATUSES.includes(status)) {
+		return Response.json({ error: 'Invalid status' }, { status: 400 });
+	}
 
-		if (!game || game.hostId !== user.id) {
-			return json({ error: 'Not authorized' }, { status: 403 });
+	try {
+		const [game] = await db.select().from(schema.games).where(eq(schema.games.id, gameId)).limit(1);
+
+		if (!game || (game.hostId !== locals.user.id && !locals.user.isAdmin)) {
+			return Response.json({ error: 'Not authorized' }, { status: 403 });
 		}
 
 		await db
@@ -24,9 +29,16 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			.set({ status, updatedAt: new Date() })
 			.where(eq(schema.games.id, gameId));
 
-		return json({ success: true });
+		await logEvent({
+			type: 'game.status',
+			userId: locals.user.id,
+			gameId,
+			payload: { status }
+		});
+
+		return Response.json({ success: true });
 	} catch (error) {
 		console.error('Update status error:', error);
-		return json({ error: 'Failed to update status' }, { status: 500 });
+		return Response.json({ error: 'Failed to update status' }, { status: 500 });
 	}
 };

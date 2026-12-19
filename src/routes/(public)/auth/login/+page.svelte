@@ -1,40 +1,40 @@
-<!-- src/routes/auth/login/+page.svelte -->
+<!-- src/routes/(public)/auth/login/+page.svelte -->
 <script lang="ts">
 	import { page } from '$app/state';
-
-	import FluentEmojiStation from '~icons/fluent-emoji/station';
+	import IconGlobe from '~icons/fluent/globe-24-regular';
 	import LogosGoogleIcon from '~icons/logos/google-icon';
 </script>
 
 <svelte:head>
-	<title>Login - Travel Tips</title>
-	<meta name="description" content="Login to access Travel Tips" />
+	<title>Sign in | Strat</title>
+	<meta name="description" content="Sign in to command your nation in Strat." />
 </svelte:head>
 
-<!-- Header -->
-<header class="mb-10 text-center">
-	<div class="mb-4 flex justify-center">
-		<FluentEmojiStation class="size-16" />
-	</div>
-	<h1 class="text-3xl font-bold text-white">Travel Tips</h1>
-	<p class="mt-2 text-lg text-white/70">Sign in to continue</p>
-</header>
+<main
+	class="flex min-h-dvh flex-col items-center justify-center bg-slate-950 px-4 py-10 text-slate-100"
+>
+	<header class="mb-8 text-center">
+		<div class="mb-4 flex justify-center">
+			<IconGlobe class="h-16 w-16 text-blue-400" />
+		</div>
+		<h1 class="text-4xl font-bold tracking-tight">Strat</h1>
+		<p class="mt-2 text-lg text-slate-400">Grand strategy, one tick at a time</p>
+	</header>
 
-<!-- Login Card -->
-<div class="mx-auto max-w-md">
-	<div class="card border border-white/30 bg-white/10 backdrop-blur-md">
-		<div class="card-body items-center justify-center gap-6 p-8 md:p-10">
+	<div class="card w-full max-w-md border border-slate-800 bg-slate-900 shadow-xl">
+		<div class="card-body items-center gap-6 p-6 sm:p-8">
 			<a
-				class="btn border-[#e5e5e5] bg-white text-black"
+				class="btn w-full border-[#e5e5e5] bg-white text-black hover:bg-slate-200"
 				href={`/auth/login/google?next=${encodeURIComponent(page.url.searchParams.get('next') || '/')}`}
 			>
-				<LogosGoogleIcon class="size-6" />
+				<LogosGoogleIcon class="h-6 w-6" />
 				Continue with Google
 			</a>
 
-			<div class="mt-4 text-center text-sm text-white/60">
-				By signing in, you agree to our terms of service
-			</div>
+			<p class="text-center text-xs text-slate-500">
+				By signing in you agree to our
+				<a class="link link-primary" href="/privacy-policy">privacy policy</a>.
+			</p>
 		</div>
 	</div>
-</div>
+</main>

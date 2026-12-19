@@ -15,6 +15,7 @@ export const users = pgTable('users', {
 	id: text('id').primaryKey(),
 	email: text('email').notNull().unique(),
 	name: text('name').notNull(),
+	picture: text('picture'),
 	isAdmin: boolean('is_admin').notNull().default(false),
 	createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
 });
@@ -27,6 +28,16 @@ export const sessions = pgTable('sessions', {
 	expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull()
 });
 
+// Append-only activity log powering the admin telemetry dashboard.
+export const telemetryEvents = pgTable('telemetry_events', {
+	id: uuid('id').primaryKey().defaultRandom(),
+	type: text('type').notNull(),
+	userId: text('user_id').references(() => users.id, { onDelete: 'set null' }),
+	gameId: uuid('game_id').references(() => games.id, { onDelete: 'cascade' }),
+	payload: jsonb('payload').$type<Record<string, unknown>>().default({}),
+	createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow()
+});
+
 export const games = pgTable('games', {
 	id: uuid('id').primaryKey().defaultRandom(),
 	name: text('name').notNull(),
@@ -37,7 +48,8 @@ export const games = pgTable('games', {
 	speed: integer('speed').default(1),
 	startDate: timestamp('start_date').notNull(),
 	status: text('status').default('lobby'),
-	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow()
+	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow()
 });
 
 export const nations = pgTable('nations', {
@@ -109,10 +121,10 @@ export const provinces = pgTable('provinces', {
 
 export const divisions = pgTable('divisions', {
 	id: uuid('id').primaryKey().defaultRandom(),
-	gameId: uuid('game_id').references(() => games.id),
-	nationId: uuid('nation_id').references(() => nations.id),
+	gameId: uuid('game_id').references(() => games.id, { onDelete: 'cascade' }),
+	nationId: uuid('nation_id').references(() => nations.id, { onDelete: 'cascade' }),
 	name: text('name').notNull(),
-	provinceId: integer('province_id').references(() => provinces.id),
+	provinceId: integer('province_id').references(() => provinces.id, { onDelete: 'set null' }),
 	strength: integer('strength').default(100),
 	organization: integer('organization').default(100),
 	experience: integer('experience').default(0), // 0-100

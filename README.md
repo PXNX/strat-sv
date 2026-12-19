@@ -1,38 +1,35 @@
-# sv
+# Strat
 
-Everything you need to build a Svelte project, powered by [`sv`](https://github.com/sveltejs/cli).
-
-## Creating a project
-
-If you're seeing this, you've probably already done this step. Congrats!
-
-```bash
-# create a new project in the current directory
-npx sv create
-
-# create a new project in my-app
-npx sv create my-app
-```
+A WWII grand-strategy prototype built with SvelteKit 3, Svelte 5, Tailwind CSS 4 and
+daisyUI, backed by PostgreSQL (Drizzle ORM).
 
 ## Developing
 
-Once you've created a project and installed dependencies with `npm install` (or `pnpm install` or `yarn`), start a development server:
-
-```bash
-npm run dev
-
-# or start the server and open the app in a new browser tab
-npm run dev -- --open
+```sh
+bun install
+cp .env.example .env   # fill in Google OAuth credentials
+bun run db:dev         # starts a local Postgres, applies the schema
+bun run db:seed        # optional: demo users, a game and telemetry events
+bun run dev
 ```
 
-## Building
+`db:dev` runs a self-contained PostgreSQL in `.devdb/` (no Docker needed). Pass
+`--fresh` to recreate it or `--setup-only` to initialise, seed and exit.
 
-To create a production version of your app:
+Seeded session cookies (used by the e2e tests): `admin-session-token` (admin) and
+`player-session-token` (regular player).
 
-```bash
-npm run build
+## Testing
+
+```sh
+bun run test        # unit and component tests (Vitest)
+bun run test:e2e    # end-to-end tests (Playwright; starts the dev DB + dev server)
 ```
 
-You can preview the production build with `npm run preview`.
+## Checking
 
-> To deploy your app, you may need to install an [adapter](https://svelte.dev/docs/kit/adapters) for your target environment.
+```sh
+bun run check   # svelte-check
+bun run lint    # prettier + eslint
+bun run build
+```

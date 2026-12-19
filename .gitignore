@@ -2,3 +2,7 @@
 /build
 .svelte-kit
 .env
+.devdb
+/test-results
+/playwright-report
+/coverage

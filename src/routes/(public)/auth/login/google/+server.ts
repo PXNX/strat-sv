@@ -1,7 +1,8 @@
 // src/routes/auth/login/google/+server.ts
 import { redirect } from '@sveltejs/kit';
 import { generateState, generateCodeVerifier } from 'arctic';
-import { google } from '$lib/server/auth';
+import { dev } from '$app/env';
+import { google } from '#lib/server/auth.ts';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ url, cookies }) => {
@@ -24,7 +25,7 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	// Store the full state (with redirect) for validation
 	cookies.set('google_oauth_state', stateWithRedirect, {
 		path: '/',
-		secure: import.meta.env.PROD,
+		secure: !dev,
 		httpOnly: true,
 		maxAge: 60 * 10,
 		sameSite: 'lax'
@@ -32,7 +33,7 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 
 	cookies.set('google_code_verifier', codeVerifier, {
 		path: '/',
-		secure: import.meta.env.PROD,
+		secure: !dev,
 		httpOnly: true,
 		maxAge: 60 * 10,
 		sameSite: 'lax'
@@ -41,5 +42,5 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	console.log('🔍 Login - Redirect URL:', next);
 	console.log('🔍 Login - State with redirect:', stateWithRedirect);
 
-	redirect(302, authUrl.toString());
+	redirect(302, authUrl.toString(), { external: true });
 };

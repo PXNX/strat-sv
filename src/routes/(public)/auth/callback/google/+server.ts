@@ -1,10 +1,12 @@
 // src/routes/auth/callback/google/+server.ts
 import { OAuth2RequestError } from 'arctic';
-import { google, generateSessionToken, createSession } from '$lib/server/auth';
-import { db } from '$lib/server/db';
+import { dev } from '$app/env';
+import { google, generateSessionToken, createSession } from '#lib/server/auth.ts';
+import { db } from '#lib/server/db.ts';
 import { eq } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
-import { users } from '$lib/server/schema';
+import { users } from '#lib/server/schema.ts';
+import { logEvent } from '#lib/server/telemetry.ts';
 
 export const GET: RequestHandler = async ({ url, cookies }) => {
 	const code = url.searchParams.get('code');
@@ -73,10 +75,12 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		const sessionToken = generateSessionToken();
 		const session = await createSession(sessionToken, user.id);
 
+		await logEvent({ type: 'auth.login', userId: user.id });
+
 		cookies.set('session', sessionToken, {
 			httpOnly: true,
 			sameSite: 'lax',
-			secure: import.meta.env.PROD,
+			secure: !dev,
 			expires: session.expiresAt,
 			path: '/'
 		});

@@ -1,5 +1,6 @@
 <!-- /src/lib/components/Modal.svelte -->
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import IconDismiss from '~icons/fluent/dismiss-24-regular';
 	import IconArrowLeft from '~icons/fluent/arrow-left-24-regular';
 
@@ -14,7 +15,7 @@
 		title?: string;
 		onBack?: (() => void) | null;
 		size?: 'default' | 'small' | 'large';
-		children: any;
+		children: Snippet;
 	} = $props();
 
 	const sizeClasses = {
@@ -57,6 +58,13 @@
 				{@render children()}
 			</div>
 		</div>
-		<div class="modal-backdrop" onclick={handleBackdropClick}></div>
+		<div class="modal-backdrop">
+			<button
+				type="button"
+				class="h-full w-full cursor-default"
+				aria-label="Close modal"
+				onclick={handleBackdropClick}
+			></button>
+		</div>
 	</div>
 {/if}

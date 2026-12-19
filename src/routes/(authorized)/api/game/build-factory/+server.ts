@@ -1,55 +1,62 @@
-// src/routes/api/game/build-factory/+server.ts
-import { json } from '@sveltejs/kit';
+// src/routes/(authorized)/api/game/build-factory/+server.ts
+
 import type { RequestHandler } from './$types';
-import { db } from '$lib/server/db';
-import { nations, provinces } from '$lib/server/schema';
+import { db } from '#lib/server/db.ts';
+import { nations, provinces } from '#lib/server/schema.ts';
 import { eq } from 'drizzle-orm';
+import { logEvent } from '#lib/server/telemetry.ts';
 
 export const POST: RequestHandler = async ({ request, locals }) => {
+	if (!locals.user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+
 	const { gameId, nationId, provinceId, type } = await request.json();
 
-	// Get nation
+	if (type !== 'civ' && type !== 'mil') {
+		return Response.json({ error: 'Invalid factory type' }, { status: 400 });
+	}
+
 	const [nation] = await db.select().from(nations).where(eq(nations.id, nationId)).limit(1);
 
 	if (!nation) {
-		return json({ error: 'Nation not found' }, { status: 404 });
+		return Response.json({ error: 'Nation not found' }, { status: 404 });
 	}
 
-	// Check authorization
-	if (nation.playerId !== locals.user!.id) {
-		return json({ error: 'Not your nation' }, { status: 403 });
+	if (nation.playerId !== locals.user.id) {
+		return Response.json({ error: 'Not your nation' }, { status: 403 });
 	}
 
-	// Verify province ownership
 	const [province] = await db.select().from(provinces).where(eq(provinces.id, provinceId)).limit(1);
 
 	if (!province || province.nationId !== nationId) {
-		return json({ error: 'Invalid province' }, { status: 400 });
+		return Response.json({ error: 'Invalid province' }, { status: 400 });
 	}
 
-	// Check political power cost (10 PP per factory)
 	const cost = 10;
-	if (nation.politicalPower < cost) {
-		return json({ error: 'Not enough political power' }, { status: 400 });
+	if ((nation.politicalPower ?? 0) < cost) {
+		return Response.json({ error: 'Not enough political power' }, { status: 400 });
 	}
 
-	// Update province and nation
 	await db
 		.update(provinces)
-		.set({ industry: province.industry + 1 })
+		.set({ industry: (province.industry ?? 0) + 1 })
 		.where(eq(provinces.id, provinceId));
 
-	const updates: any = { politicalPower: nation.politicalPower - cost };
-
-	if (type === 'civ') {
-		updates.civFactories = nation.civFactories + 1;
-	} else {
-		updates.milFactories = nation.milFactories + 1;
-	}
+	const updates = {
+		politicalPower: (nation.politicalPower ?? 0) - cost,
+		civFactories: type === 'civ' ? (nation.civFactories ?? 0) + 1 : nation.civFactories,
+		milFactories: type === 'mil' ? (nation.milFactories ?? 0) + 1 : nation.milFactories
+	};
 
 	await db.update(nations).set(updates).where(eq(nations.id, nationId));
 
-	return json({
+	await logEvent({
+		type: 'factory.built',
+		userId: locals.user.id,
+		gameId,
+		payload: { type, provinceId, nation: nation.name }
+	});
+
+	return Response.json({
 		success: true,
 		newFactoryCount: type === 'civ' ? updates.civFactories : updates.milFactories
 	});

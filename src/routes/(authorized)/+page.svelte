@@ -1,134 +1,428 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
 	import { source } from 'sveltekit-sse';
+	import Toasts from '#lib/components/Toasts.svelte';
+	import type { ToastKind, ToastMessage } from '#lib/game/ui.ts';
+	import {
+		DEFAULT_ALLOCATION,
+		DEFAULT_STOCKPILE,
+		TEMPLATE_LABELS,
+		canAfford,
+		computeEquipmentProduction,
+		equipmentColor,
+		equipmentLabel,
+		formatGameDate,
+		formatMinutesRemaining,
+		formatNumber,
+		formatTicks,
+		getTemplate,
+		normalizeAllocation,
+		pointsToPath,
+		provinceFill,
+		ticksUntilAffordable,
+		totalAllocation,
+		type DivisionTemplate,
+		type EquipmentSummary,
+		type EquipmentType,
+		type TemplateKey
+	} from '#lib/game/logic.ts';
 	import IconMap from '~icons/fluent/map-24-regular';
 	import IconFactory from '~icons/fluent/building-factory-24-regular';
 	import IconPeople from '~icons/fluent/people-24-regular';
 	import IconShield from '~icons/fluent/shield-24-regular';
 	import IconGlobe from '~icons/fluent/globe-24-regular';
 	import IconChart from '~icons/fluent/data-trending-24-regular';
-	import IconSettings from '~icons/fluent/settings-24-regular';
 	import IconCheckmark from '~icons/fluent/checkmark-24-regular';
+	import IconArrowLeft from '~icons/fluent/arrow-left-24-regular';
+	import IconArrowUndo from '~icons/fluent/arrow-undo-24-regular';
+	import IconAdd from '~icons/fluent/add-24-regular';
+	import IconSubtract from '~icons/fluent/subtract-24-regular';
+	import IconZoomIn from '~icons/fluent/zoom-in-24-regular';
+	import IconZoomOut from '~icons/fluent/zoom-out-24-regular';
+	import IconSignOut from '~icons/fluent/sign-out-24-regular';
+	import IconTarget from '~icons/fluent/target-24-regular';
+	import IconWarning from '~icons/fluent/warning-24-regular';
 
 	let { data } = $props();
 
-	// State
-	let gameState = $state<any>(null);
-	let selectedProvince = $state<any>(null);
-	let selectedDivision = $state<any>(null);
-	let hoveredProvince = $state<any>(null);
+	type Province = {
+		id: number;
+		name: string;
+		nationId: string | null;
+		centerX: number;
+		centerY: number;
+		coordinates: [number, number][];
+		terrainType: string | null;
+		vp: number | null;
+		industry: number | null;
+		infrastructure: number | null;
+		manpower: number | null;
+		supplyHub: boolean | null;
+		supplyValue: number | null;
+		adjacentProvinces: number[] | null;
+	};
 
-	// Map UI State
+	type Division = {
+		id: string;
+		name: string;
+		nationId: string | null;
+		provinceId: number | null;
+		strength: number | null;
+		organization: number | null;
+		experience: number | null;
+		moving: boolean | null;
+		targetProvinceId: number | null;
+		movementArrival: string | Date | null;
+		movementPath: number[] | null;
+		equipmentLevels: Record<string, number> | null;
+	};
+
+	type Nation = {
+		id: string;
+		name: string;
+		tag: string;
+		color: string;
+		playerId: string | null;
+		politicalPower: number | null;
+		stability: number | null;
+		warSupport: number | null;
+		manpower: number | null;
+		civFactories: number | null;
+		milFactories: number | null;
+		equipmentStockpile: Record<string, number> | null;
+		productionAllocation: Record<string, number> | null;
+		provinces?: Province[];
+		divisions?: Division[];
+	};
+
+	type TrainingItem = {
+		id: string;
+		nationId: string;
+		divisionName: string;
+		progress: number | null;
+		provinceId: number | null;
+	};
+
+	type GameState = {
+		id: string;
+		name: string;
+		currentTick: number | null;
+		speed: number | null;
+		startDate: string;
+		nations: Nation[];
+		unclaimedProvinces?: Province[];
+		trainingQueue?: TrainingItem[];
+	};
+
+	type Panel = 'nation' | 'production' | 'training' | 'province' | 'division';
+
+	// ----- state -----
+	let gameState = $state<GameState | null>(null);
+	let selectedProvinceId = $state<number | null>(null);
+	let selectedDivisionId = $state<string | null>(null);
+	let hoveredProvinceId = $state<number | null>(null);
+	let activePanel = $state<Panel>('nation');
+	let panelCollapsed = $state(false);
+
 	let mapScale = $state(1);
 	let mapOffset = $state({ x: 0, y: 0 });
-	let isDragging = $state(false);
-	let dragStart = $state({ x: 0, y: 0 });
-	let viewMode = $state('political');
+	let dragging = $state(false);
+	let viewMode = $state<'political' | 'terrain'>('political');
 	let showDivisions = $state(true);
-	let activePanel = $state<'nation' | 'province' | 'division' | 'production' | 'training'>(
-		'nation'
-	);
+	let mapEl = $state<HTMLDivElement | null>(null);
 
-	// Movement state
 	let movementMode = $state(false);
 	let selectedPath = $state<number[]>([]);
 
-	// Training state
-	let selectedTemplate = $state('infantry');
+	let selectedTemplate = $state<TemplateKey>('infantry');
 	let selectedTrainingProvince = $state<number | null>(null);
+	let allocationDraft = $state<Record<string, number> | null>(null);
 
-	// SSE connection
-	let eventSource = $state<any>(null);
+	let toasts = $state<ToastMessage[]>([]);
+	let toastId = 0;
 
-	// Derived state - properly ordered
-	let playerNation = $derived(data?.playerNation || null);
+	let streamState = $state<'connecting' | 'live' | 'error'>('connecting');
+	let lastStreamUpdate = Date.now();
+	let stream: { close?: () => void } | null = null;
 
-	let equipmentStockpile = $derived(
-		playerNation?.equipmentStockpile || {
-			infantry_equipment: 0,
-			artillery: 0,
-			tanks: 0,
-			planes: 0,
-			ships: 0
-		}
+	// ----- derived -----
+	let playerNation = $derived<Nation | null>(
+		(gameState?.nations?.find((n: Nation) => n.id === data.playerNation?.id) as Nation) ??
+			(data.playerNation as Nation | null) ??
+			null
 	);
 
-	let productionAllocation = $derived(
-		playerNation?.productionAllocation || {
-			infantry_equipment: 50,
-			artillery: 20,
-			tanks: 20,
-			planes: 10,
-			ships: 0
-		}
+	let allProvinces = $derived<Province[]>([
+		...(gameState?.nations ?? []).flatMap((n: Nation) => n.provinces ?? []),
+		...(gameState?.unclaimedProvinces ?? [])
+	]);
+
+	let provinceById = $derived<Record<number, Province>>(
+		Object.fromEntries(allProvinces.map((p) => [p.id, p]))
 	);
 
-	let equipmentProduction = $derived.by(() => {
-		if (!playerNation) return {};
+	let allDivisions = $derived<Division[]>(
+		(gameState?.nations ?? []).flatMap((n: Nation) => n.divisions ?? [])
+	);
 
-		const milFactories = playerNation.milFactories || 0;
-		const productionRates: Record<string, number> = {
-			infantry_equipment: 10,
-			artillery: 2,
-			tanks: 1,
-			planes: 0.5,
-			ships: 0.2
-		};
-
-		const result: Record<string, { perTick: number; perHour: number }> = {};
-
-		for (const [type, percent] of Object.entries(productionAllocation)) {
-			const factoriesAssigned = (milFactories * (percent as number)) / 100;
-			const rate = productionRates[type] || 1;
-			const perTick = Math.floor(factoriesAssigned * rate);
-			result[type] = {
-				perTick,
-				perHour: perTick * 60
-			};
+	let divisionsByProvince = $derived.by(() => {
+		const map: Record<number, Division[]> = {};
+		for (const division of allDivisions) {
+			if (division.provinceId == null) continue;
+			(map[division.provinceId] ??= []).push(division);
 		}
-
-		return result;
+		return map;
 	});
 
-	let currentTemplate = $derived(getTemplateForType(selectedTemplate));
+	let selectedProvince = $derived(
+		selectedProvinceId != null ? (provinceById[selectedProvinceId] ?? null) : null
+	);
 
-	let canAffordTraining = $derived.by(() => {
-		return Object.entries(currentTemplate).every(([type, amount]) => {
-			if (amount === 0) return true;
-			return equipmentStockpile[type] >= amount;
+	let selectedDivision = $derived(
+		selectedDivisionId != null
+			? (allDivisions.find((d) => d.id === selectedDivisionId) ?? null)
+			: null
+	);
+
+	let hoveredProvince = $derived(
+		hoveredProvinceId != null ? (provinceById[hoveredProvinceId] ?? null) : null
+	);
+
+	let equipmentStockpile = $derived<EquipmentSummary>(
+		(playerNation?.equipmentStockpile as EquipmentSummary) ?? DEFAULT_STOCKPILE
+	);
+
+	let allocation = $derived<Record<string, number>>(
+		allocationDraft ??
+			(playerNation?.productionAllocation as Record<string, number>) ??
+			DEFAULT_ALLOCATION
+	);
+
+	let equipmentProduction = $derived(
+		computeEquipmentProduction(playerNation?.milFactories ?? 0, allocation)
+	);
+
+	let currentTemplate = $derived<DivisionTemplate>(getTemplate(selectedTemplate));
+
+	let canAffordTraining = $derived(canAfford(currentTemplate, equipmentStockpile));
+
+	let trainingQueue = $derived<TrainingItem[]>(
+		(gameState?.trainingQueue ?? []).filter((t) => t.nationId === playerNation?.id)
+	);
+
+	let playerDivisions = $derived<Division[]>(playerNation?.divisions ?? []);
+
+	let mapBounds = $derived.by(() => {
+		if (allProvinces.length === 0) return { x: 0, y: 0, w: 1000, h: 500 };
+		let minX = Infinity;
+		let minY = Infinity;
+		let maxX = -Infinity;
+		let maxY = -Infinity;
+		for (const province of allProvinces) {
+			for (const [x, y] of province.coordinates ?? []) {
+				minX = Math.min(minX, x);
+				minY = Math.min(minY, y);
+				maxX = Math.max(maxX, x);
+				maxY = Math.max(maxY, y);
+			}
+		}
+		if (!Number.isFinite(minX)) return { x: 0, y: 0, w: 1000, h: 500 };
+		const pad = 25;
+		return { x: minX - pad, y: minY - pad, w: maxX - minX + pad * 2, h: maxY - minY + pad * 2 };
+	});
+
+	// ----- helpers -----
+	function toast(message: string, kind: ToastKind = 'info') {
+		const id = ++toastId;
+		toasts = [...toasts, { id, message, kind }];
+		setTimeout(() => {
+			toasts = toasts.filter((t) => t.id !== id);
+		}, 4500);
+	}
+
+	async function postJson<T = Record<string, unknown>>(url: string, body: unknown): Promise<T> {
+		const response = await fetch(url, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(body)
 		});
-	});
-
-	let trainingQueue = $derived(
-		gameState?.trainingQueue?.filter((t: any) => t.nationId === playerNation?.id) || []
-	);
-
-	$effect(() => {
-		if (data?.game) {
-			gameState = data.game;
+		const payload = await response.json().catch(() => ({}));
+		if (!response.ok) {
+			throw new Error(
+				(payload as { error?: string }).error ?? `Request failed (${response.status})`
+			);
 		}
-	});
+		return payload as T;
+	}
+
+	function getNation(nationId: string | null) {
+		if (!nationId) return null;
+		return gameState?.nations?.find((n: Nation) => n.id === nationId) ?? null;
+	}
+
+	function provinceOwner(province: Province | null) {
+		return getNation(province?.nationId ?? null);
+	}
+
+	function nationColor(nationId: string | null) {
+		return getNation(nationId)?.color ?? '#475569';
+	}
+
+	// ----- data stream -----
+	function connectStream() {
+		if (!data?.game?.id) return;
+		stream?.close?.();
+		streamState = 'connecting';
+
+		const connection = source(`/game/stream?gameId=${data.game.id}`, {
+			options: { openWhenHidden: true }
+		});
+		connection.select('game-state').subscribe((value: string | null) => {
+			if (!value) return;
+			try {
+				gameState = JSON.parse(value) as GameState;
+				lastStreamUpdate = Date.now();
+				streamState = 'live';
+			} catch (error) {
+				console.error('Could not parse game state', error);
+				streamState = 'error';
+			}
+		});
+		stream = connection;
+	}
 
 	onMount(() => {
-		if (!data?.game?.id) return;
+		if (data?.game) gameState = data.game as unknown as GameState;
+		connectStream();
 
-		const stream = source(`/game/stream?gameId=${data.game.id}`);
-		const gameStateValue = stream.select('game-state');
-		gameStateValue.subscribe((value) => {
-			if (value) gameState = JSON.parse(value);
-		});
+		const watchdog = setInterval(() => {
+			// The stream may pause while the tab is hidden; only judge it when visible.
+			if (document.visibilityState !== 'visible') return;
+			if (streamState === 'live' && Date.now() - lastStreamUpdate > 10_000) {
+				streamState = 'error';
+			}
+		}, 5000);
 
-		eventSource = stream;
+		const onVisibilityChange = () => {
+			if (document.visibilityState === 'visible') lastStreamUpdate = Date.now();
+		};
+		document.addEventListener('visibilitychange', onVisibilityChange);
+
+		return () => {
+			clearInterval(watchdog);
+			document.removeEventListener('visibilitychange', onVisibilityChange);
+			stream?.close?.();
+		};
 	});
 
-	onDestroy(() => {
-		eventSource?.close();
-	});
+	onDestroy(() => stream?.close?.());
 
-	// Actions
-	async function selectProvince(province: any) {
+	// ----- map -----
+	const clampScale = (value: number) => Math.max(0.5, Math.min(5, value));
+
+	function zoomAt(factor: number, cx?: number, cy?: number) {
+		const next = clampScale(mapScale * factor);
+		if (cx !== undefined && cy !== undefined) {
+			mapOffset = {
+				x: cx - ((cx - mapOffset.x) * next) / mapScale,
+				y: cy - ((cy - mapOffset.y) * next) / mapScale
+			};
+		}
+		mapScale = next;
+	}
+
+	function zoomBy(factor: number) {
+		if (!mapEl) return;
+		zoomAt(factor, mapEl.clientWidth / 2, mapEl.clientHeight / 2);
+	}
+
+	function resetView() {
+		mapScale = 1;
+		mapOffset = { x: 0, y: 0 };
+	}
+
+	function handleWheel(event: WheelEvent) {
+		event.preventDefault();
+		const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+		zoomAt(event.deltaY > 0 ? 0.9 : 1.1, event.clientX - rect.left, event.clientY - rect.top);
+	}
+
+	// Pointer handling: drag to pan, two fingers to pinch.
+	let activePointers: Record<number, { x: number; y: number }> = {};
+	let dragStart = { x: 0, y: 0 };
+	let dragOrigin = { x: 0, y: 0 };
+	let pinchStart = { dist: 0, scale: 1 };
+	let suppressClick = false;
+
+	function handlePointerDown(event: PointerEvent) {
+		if (event.pointerType === 'mouse' && event.button !== 0) return;
+		activePointers[event.pointerId] = { x: event.clientX, y: event.clientY };
+		if (Object.keys(activePointers).length === 2) {
+			const [a, b] = Object.values(activePointers);
+			pinchStart = { dist: Math.hypot(a.x - b.x, a.y - b.y), scale: mapScale };
+			dragging = false;
+		} else if (Object.keys(activePointers).length === 1) {
+			dragStart = { x: event.clientX, y: event.clientY };
+			dragOrigin = { ...mapOffset };
+			dragging = false;
+		}
+	}
+
+	function handlePointerMove(event: PointerEvent) {
+		if (!activePointers[event.pointerId]) return;
+		activePointers[event.pointerId] = { x: event.clientX, y: event.clientY };
+
+		if (Object.keys(activePointers).length === 2) {
+			const [a, b] = Object.values(activePointers);
+			const dist = Math.hypot(a.x - b.x, a.y - b.y);
+			if (pinchStart.dist > 0 && mapEl) {
+				const rect = mapEl.getBoundingClientRect();
+				const target = clampScale(pinchStart.scale * (dist / pinchStart.dist));
+				zoomAt(target / mapScale, (a.x + b.x) / 2 - rect.left, (a.y + b.y) / 2 - rect.top);
+			}
+			suppressClick = true;
+			return;
+		}
+
+		if (Object.keys(activePointers).length !== 1) return;
+
+		const dx = event.clientX - dragStart.x;
+		const dy = event.clientY - dragStart.y;
+		if (!dragging && Math.hypot(dx, dy) > 4) dragging = true;
+		if (dragging) {
+			mapOffset = { x: dragOrigin.x + dx, y: dragOrigin.y + dy };
+			suppressClick = true;
+		}
+	}
+
+	function handlePointerUp(event: PointerEvent) {
+		delete activePointers[event.pointerId];
+		if (Object.keys(activePointers).length < 2) pinchStart.dist = 0;
+		if (dragging || Object.keys(activePointers).length === 0) {
+			dragging = false;
+			setTimeout(() => (suppressClick = false), 0);
+		}
+	}
+
+	// ----- selection -----
+	function openPanel(panel: Panel) {
+		activePanel = panel;
+		panelCollapsed = false;
+	}
+
+	function backToNation() {
+		activePanel = 'nation';
+		selectedProvinceId = null;
+		selectedDivisionId = null;
+		movementMode = false;
+		selectedPath = [];
+	}
+
+	function selectProvince(province: Province) {
+		if (suppressClick) return;
+
 		if (movementMode && selectedDivision) {
-			selectedPath = selectedPath.length === 0 ? [province.id] : [...selectedPath, province.id];
+			addToPath(province);
 			return;
 		}
 
@@ -137,21 +431,22 @@
 			return;
 		}
 
-		selectedProvince = province;
-		selectedDivision = null;
-		activePanel = 'province';
+		selectedProvinceId = province.id;
+		selectedDivisionId = null;
+		openPanel('province');
 	}
 
-	function selectDivision(division: any, event: MouseEvent) {
+	function selectDivision(division: Division, event: MouseEvent) {
 		event.stopPropagation();
-		selectedDivision = division;
-		selectedProvince = null;
-		activePanel = 'division';
-		movementMode = false;
-		selectedPath = [];
+		if (movementMode) return;
+		selectedDivisionId = division.id;
+		selectedProvinceId = null;
+		openPanel('division');
 	}
 
+	// ----- movement -----
 	function startMovement() {
+		if (!selectedDivision) return;
 		movementMode = true;
 		selectedPath = [];
 	}
@@ -161,323 +456,320 @@
 		selectedPath = [];
 	}
 
-	async function confirmMovement() {
-		if (!selectedDivision || selectedPath.length === 0) return;
-
-		await fetch('/api/game/move-division', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				gameId: gameState.id,
-				divisionId: selectedDivision.id,
-				path: selectedPath
-			})
-		});
-
-		movementMode = false;
-		selectedPath = [];
-		selectedDivision = null;
-		activePanel = 'nation';
+	function undoPathStep() {
+		selectedPath = selectedPath.slice(0, -1);
 	}
 
+	function addToPath(province: Province) {
+		const currentId = selectedPath.length
+			? selectedPath[selectedPath.length - 1]
+			: (selectedDivision?.provinceId ?? null);
+		if (currentId == null) return;
+
+		const current = provinceById[currentId];
+		if (!current?.adjacentProvinces?.includes(province.id)) {
+			toast('Provinces must share a border', 'error');
+			return;
+		}
+		if (selectedPath.includes(province.id)) {
+			toast('Province is already in the route', 'error');
+			return;
+		}
+		selectedPath = [...selectedPath, province.id];
+	}
+
+	async function confirmMovement() {
+		if (!selectedDivision || selectedPath.length === 0) return;
+		try {
+			await postJson('/api/game/move-division', {
+				gameId: gameState?.id,
+				divisionId: selectedDivision.id,
+				path: selectedPath
+			});
+			toast(`Division is marching (${selectedPath.length * 5} min)`, 'success');
+			cancelMovement();
+			selectedDivisionId = null;
+			activePanel = 'nation';
+		} catch (error) {
+			toast((error as Error).message, 'error');
+		}
+	}
+
+	// ----- actions -----
 	async function buildFactory(type: 'civ' | 'mil') {
 		if (!selectedProvince || !playerNation) return;
-
-		await fetch('/api/game/build-factory', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				gameId: gameState.id,
+		try {
+			await postJson('/api/game/build-factory', {
+				gameId: gameState?.id,
 				nationId: playerNation.id,
 				provinceId: selectedProvince.id,
 				type
-			})
-		});
+			});
+			toast(
+				`Built a ${type === 'civ' ? 'civilian' : 'military'} factory in ${selectedProvince.name}`,
+				'success'
+			);
+		} catch (error) {
+			toast((error as Error).message, 'error');
+		}
 	}
 
-	async function updateProduction(equipmentType: string, percentage: number) {
+	async function updateProduction(equipmentType: string) {
 		if (!playerNation) return;
+		try {
+			const result = await postJson<{ allocation: Record<string, number> }>(
+				'/api/game/update-production',
+				{
+					gameId: gameState?.id,
+					nationId: playerNation.id,
+					equipmentType,
+					percentage: allocation[equipmentType] ?? 0
+				}
+			);
+			allocationDraft = result.allocation;
+		} catch (error) {
+			toast((error as Error).message, 'error');
+		}
+	}
 
-		await fetch('/api/game/update-production', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				gameId: gameState.id,
-				nationId: playerNation.id,
-				equipmentType,
-				percentage
-			})
-		});
+	function handleAllocationInput(type: string, value: number) {
+		allocationDraft = normalizeAllocation(allocation, type, value);
 	}
 
 	async function startTraining() {
 		if (!playerNation || !selectedTrainingProvince) return;
-
-		const response = await fetch('/api/game/start-training', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				gameId: gameState.id,
+		try {
+			await postJson('/api/game/start-training', {
+				gameId: gameState?.id,
 				nationId: playerNation.id,
 				template: currentTemplate,
 				provinceId: selectedTrainingProvince
-			})
-		});
-
-		if (response.ok) {
+			});
+			toast('Training started', 'success');
 			selectedTrainingProvince = null;
-		} else {
-			const error = await response.json();
-			alert(error.error || 'Failed to start training');
+		} catch (error) {
+			toast((error as Error).message, 'error');
 		}
 	}
 
-	// Map Navigation
-	function handleMapMouseDown(e: MouseEvent) {
-		if (e.button !== 0 || movementMode) return;
-		isDragging = true;
-		dragStart = { x: e.clientX - mapOffset.x, y: e.clientY - mapOffset.y };
-	}
+	// ----- keyboard -----
+	function handleKeydown(event: KeyboardEvent) {
+		const target = event.target as HTMLElement;
+		if (['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName)) return;
 
-	function handleMapMouseMove(e: MouseEvent) {
-		if (!isDragging) return;
-		requestAnimationFrame(() => {
-			mapOffset = { x: e.clientX - dragStart.x, y: e.clientY - dragStart.y };
-		});
-	}
-
-	function handleMapMouseUp() {
-		isDragging = false;
-	}
-
-	function handleMapWheel(e: WheelEvent) {
-		e.preventDefault();
-		const delta = e.deltaY > 0 ? 0.9 : 1.1;
-		mapScale = Math.max(0.5, Math.min(4, mapScale * delta));
-	}
-
-	function resetView() {
-		mapScale = 1;
-		mapOffset = { x: 0, y: 0 };
-	}
-
-	// Helpers
-	function getNation(nationId: string) {
-		if (!nationId || nationId === 'neutral') return { name: 'Unclaimed', color: '#475569' };
-		return gameState?.nations?.find((n: any) => n.id === nationId);
-	}
-
-	function getNationColor(nationId: string) {
-		return getNation(nationId)?.color || '#475569';
-	}
-
-	function getProvinceColor(province: any) {
-		if (viewMode === 'terrain') {
-			const terrainColors: Record<string, string> = {
-				plains: '#90C090',
-				forest: '#4A7C4A',
-				mountains: '#8B7355',
-				urban: '#666666',
-				coastal: '#6BA3D4'
-			};
-			return terrainColors[province.terrainType] || '#90C090';
+		if (event.key === 'Escape') {
+			if (movementMode) cancelMovement();
+			else if (selectedTrainingProvince) selectedTrainingProvince = null;
+			else if (activePanel === 'province' || activePanel === 'division') backToNation();
+			else if (panelCollapsed) panelCollapsed = false;
+		} else if (event.key === '+' || event.key === '=') {
+			zoomBy(1.2);
+		} else if (event.key === '-') {
+			zoomBy(1 / 1.2);
+		} else if (event.key === '0') {
+			resetView();
+		} else if (event.key === 'Backspace' && movementMode) {
+			event.preventDefault();
+			undoPathStep();
 		}
-		return getNationColor(province.nationId);
-	}
-
-	function formatTimeRemaining(date: string | Date) {
-		const remaining = Math.ceil((new Date(date).getTime() - Date.now()) / 1000 / 60);
-		return remaining > 0 ? `${remaining}m` : 'Arriving';
-	}
-
-	function formatNumber(num: number): string {
-		if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`;
-		if (num >= 1000) return `${(num / 1000).toFixed(1)}K`;
-		return num?.toString() || '0';
-	}
-
-	function pointsToPath(points: [number, number][]): string {
-		if (!points || points.length === 0) return '';
-		return points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p[0]} ${p[1]}`).join(' ') + ' Z';
-	}
-
-	function formatDate() {
-		if (!gameState?.startDate) return 'Unknown';
-		return new Date(gameState.startDate).toLocaleDateString('en-US', {
-			year: 'numeric',
-			month: 'short',
-			day: 'numeric'
-		});
-	}
-
-	function getEquipmentColor(type: string) {
-		const colors: Record<string, string> = {
-			infantry_equipment: '#10b981',
-			artillery: '#f97316',
-			tanks: '#ef4444',
-			planes: '#3b82f6',
-			ships: '#06b6d4'
-		};
-		return colors[type] || '#64748b';
-	}
-
-	function getProvince(id: number) {
-		return gameState?.nations
-			?.flatMap((n: any) => n.provinces || [])
-			?.find((p: any) => p.id === id);
-	}
-
-	function getTemplateForType(type: string) {
-		const templates: Record<string, any> = {
-			infantry: { infantry_equipment: 1000, artillery: 50, tanks: 0 },
-			motorized: { infantry_equipment: 1200, artillery: 60, tanks: 0 },
-			armored: { infantry_equipment: 500, artillery: 30, tanks: 50 }
-		};
-		return templates[type] || templates.infantry;
-	}
-
-	function calculateTimeUntilEnough(equipmentType: string, needed: number) {
-		const current = equipmentStockpile[equipmentType] || 0;
-		if (current >= needed) return null;
-
-		const production = equipmentProduction[equipmentType];
-		if (!production || production.perTick === 0) return Infinity;
-
-		const shortage = needed - current;
-		return Math.ceil(shortage / production.perTick);
-	}
-
-	function formatProductionTime(minutes: number | null) {
-		if (minutes === null) return 'In stock';
-		if (minutes === Infinity || minutes > 10000) return 'Never';
-		if (minutes < 60) return `${minutes}m`;
-		const hours = Math.floor(minutes / 60);
-		const mins = minutes % 60;
-		return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
 	}
 </script>
 
-<svelte:window onmouseup={handleMapMouseUp} />
+<svelte:head>
+	<title>{gameState?.name ?? 'Strat'} | Strat</title>
+</svelte:head>
 
-{#if !gameState || !playerNation}
-	<div class="flex h-screen items-center justify-center bg-slate-900">
-		<div class="loading loading-spinner loading-lg text-primary"></div>
+<svelte:window
+	onpointermove={handlePointerMove}
+	onpointerup={handlePointerUp}
+	onpointercancel={handlePointerUp}
+	onkeydown={handleKeydown}
+/>
+
+{#if !gameState}
+	<div class="flex h-dvh flex-col items-center justify-center gap-4 bg-slate-950 text-slate-300">
+		<span class="loading loading-spinner loading-lg text-primary"></span>
+		<p class="text-sm">Loading your game…</p>
 	</div>
 {:else}
-	<div class="flex h-screen flex-col bg-slate-950">
-		<!-- Top Bar -->
-		<div class="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-4 py-2">
-			<div class="flex items-center gap-4">
-				<div class="flex items-center gap-2">
-					<IconGlobe class="h-5 w-5 text-blue-400" />
-					<span class="text-lg font-bold text-white">{gameState.name}</span>
-				</div>
-				<div class="text-sm text-slate-400">{formatDate()}</div>
-			</div>
-
-			<div class="btn-group">
-				<button
-					class="btn btn-sm {viewMode === 'political' ? 'btn-active' : ''}"
-					onclick={() => (viewMode = 'political')}
+	<div class="flex h-dvh flex-col bg-slate-950 text-slate-100">
+		<!-- Top bar -->
+		<header
+			class="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-slate-800 bg-slate-900 px-3 py-2"
+		>
+			<div class="flex min-w-0 items-center gap-2">
+				<IconGlobe class="h-5 w-5 shrink-0 text-blue-400" />
+				<span class="truncate text-base font-bold">{gameState.name}</span>
+				<span class="hidden text-xs text-slate-400 sm:inline"
+					>{formatGameDate(gameState.startDate)}</span
 				>
-					Political
-				</button>
-				<button
-					class="btn btn-sm {viewMode === 'terrain' ? 'btn-active' : ''}"
-					onclick={() => (viewMode = 'terrain')}
+				<span class="badge badge-xs badge-ghost hidden md:inline-flex"
+					>Tick {gameState.currentTick ?? 0}</span
 				>
-					Terrain
-				</button>
+				<span
+					class="badge badge-xs gap-1 {streamState === 'live'
+						? 'badge-success'
+						: streamState === 'connecting'
+							? 'badge-warning'
+							: 'badge-error'}"
+					title="Live game state"
+				>
+					{streamState === 'live'
+						? 'Live'
+						: streamState === 'connecting'
+							? 'Connecting'
+							: 'Offline'}
+					{#if streamState === 'error'}
+						<button class="ml-1 underline" onclick={connectStream}>retry</button>
+					{/if}
+				</span>
 			</div>
 
-			<div class="flex items-center gap-3 rounded-lg bg-slate-800 px-4 py-2">
-				<span class="h-3 w-3 rounded-full" style="background: {playerNation.color}"></span>
-				<span class="font-bold text-white">{playerNation.name}</span>
-				<div class="flex gap-3 text-xs">
-					<span class="text-emerald-400">🏭 {playerNation.civFactories}</span>
-					<span class="text-red-400">⚙️ {playerNation.milFactories}</span>
-					<span class="text-purple-400">👥 {formatNumber(playerNation.manpower)}</span>
-				</div>
+			<div class="join">
+				<button
+					class="btn btn-xs join-item {viewMode === 'political' ? 'btn-active' : ''}"
+					aria-pressed={viewMode === 'political'}
+					onclick={() => (viewMode = 'political')}>Political</button
+				>
+				<button
+					class="btn btn-xs join-item {viewMode === 'terrain' ? 'btn-active' : ''}"
+					aria-pressed={viewMode === 'terrain'}
+					onclick={() => (viewMode = 'terrain')}>Terrain</button
+				>
 			</div>
-		</div>
 
-		<div class="relative flex flex-1 overflow-hidden">
+			<div class="ml-auto flex items-center gap-2">
+				{#if playerNation}
+					<div class="flex items-center gap-2 rounded-lg bg-slate-800 px-3 py-1.5">
+						<span class="h-3 w-3 rounded-full" style="background: {playerNation.color}"></span>
+						<span class="text-sm font-bold">{playerNation.name}</span>
+						<div class="hidden gap-3 text-xs sm:flex">
+							<span class="text-emerald-400" title="Civilian factories">
+								<IconFactory class="inline h-3.5 w-3.5" />
+								{playerNation.civFactories}
+							</span>
+							<span class="text-red-400" title="Military factories">
+								<IconShield class="inline h-3.5 w-3.5" />
+								{playerNation.milFactories}
+							</span>
+							<span class="text-purple-400" title="Manpower">
+								<IconPeople class="inline h-3.5 w-3.5" />
+								{formatNumber(playerNation.manpower)}
+							</span>
+						</div>
+					</div>
+				{/if}
+
+				{#if data.user?.isAdmin}
+					<a
+						class="btn btn-ghost btn-sm btn-square"
+						href="/admin"
+						title="Admin telemetry"
+						aria-label="Admin telemetry"
+					>
+						<IconChart class="h-4 w-4" />
+					</a>
+				{/if}
+				<a
+					class="btn btn-ghost btn-sm btn-square"
+					href="/auth/logout"
+					title="Sign out"
+					aria-label="Sign out"
+				>
+					<IconSignOut class="h-4 w-4" />
+				</a>
+			</div>
+		</header>
+
+		<div class="relative flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
 			<!-- Map -->
 			<div
-				class="relative flex-1 overflow-hidden bg-slate-900"
-				style="cursor: {isDragging ? 'grabbing' : movementMode ? 'crosshair' : 'grab'}"
-				onmousedown={handleMapMouseDown}
-				onmousemove={handleMapMouseMove}
-				onwheel={handleMapWheel}
+				bind:this={mapEl}
+				class="relative min-h-0 flex-1 touch-none overflow-hidden bg-slate-900 select-none"
+				style="cursor: {dragging ? 'grabbing' : movementMode ? 'crosshair' : 'grab'}"
+				onpointerdown={handlePointerDown}
+				onwheel={handleWheel}
 				role="application"
-				tabindex="-1"
+				aria-label="Europe strategy map"
 			>
 				<svg
 					class="absolute inset-0 h-full w-full"
 					style="transform: translate({mapOffset.x}px, {mapOffset.y}px) scale({mapScale}); transform-origin: 0 0;"
-					viewBox="0 0 1000 500"
+					viewBox="{mapBounds.x} {mapBounds.y} {mapBounds.w} {mapBounds.h}"
+					preserveAspectRatio="xMidYMid meet"
 				>
-					<rect x="0" y="0" width="1000" height="500" fill="#1e3a5f" opacity="0.2" />
+					<rect x="-2000" y="-2000" width="6000" height="6000" fill="#0f172a" opacity="0.3" />
 
 					<!-- Provinces -->
-					{#each gameState.nations || [] as nation}
-						{#each nation.provinces || [] as province}
-							{@const isSelected =
-								selectedProvince?.id === province.id ||
-								selectedTrainingProvince === province.id ||
-								selectedPath.includes(province.id)}
-							<path
-								d={pointsToPath(province.coordinates)}
-								fill={getProvinceColor(province)}
-								stroke={isSelected ? '#fbbf24' : '#1e293b'}
-								stroke-width={isSelected ? 2.5 : 0.8}
-								opacity={isSelected ? 1 : 0.9}
-								onclick={() => selectProvince(province)}
-								onmouseenter={() => (hoveredProvince = province)}
-								onmouseleave={() => (hoveredProvince = null)}
-								style="cursor: pointer;"
-							/>
+					{#each allProvinces as province (province.id)}
+						{@const isSelected =
+							selectedProvinceId === province.id ||
+							selectedTrainingProvince === province.id ||
+							selectedPath.includes(province.id)}
+						{@const isTarget = movementMode}
+						<path
+							d={pointsToPath(province.coordinates)}
+							fill={provinceFill(province, viewMode, nationColor(province.nationId))}
+							stroke={isSelected ? '#fbbf24' : isTarget ? '#a78bfa' : '#1e293b'}
+							stroke-width={isSelected ? 2.5 : 0.8}
+							opacity={isSelected ? 1 : 0.9}
+							onclick={() => selectProvince(province)}
+							onmouseenter={() => (hoveredProvinceId = province.id)}
+							onmouseleave={() => (hoveredProvinceId = null)}
+							onkeydown={(event) => {
+								if (event.key === 'Enter' || event.key === ' ') {
+									event.preventDefault();
+									selectProvince(province);
+								}
+							}}
+							tabindex="0"
+							role="button"
+							aria-label="Select {province.name}"
+							class="province outline-none focus:stroke-amber-300"
+						/>
 
-							<text
-								x={province.centerX}
-								y={province.centerY}
-								text-anchor="middle"
-								fill="white"
-								font-size="7"
-								font-weight="500"
-								stroke="#000"
-								stroke-width="0.4"
+						<text
+							x={province.centerX}
+							y={province.centerY}
+							text-anchor="middle"
+							fill="white"
+							font-size="7"
+							font-weight="500"
+							stroke="#000"
+							stroke-width="0.4"
+							style="pointer-events: none;"
+						>
+							{province.name}
+						</text>
+
+						{#if (province.vp ?? 0) > 0}
+							<g
+								transform="translate({province.centerX}, {province.centerY - 12})"
 								style="pointer-events: none;"
 							>
-								{province.name}
-							</text>
-
-							{#if province.vp > 0}
-								<g transform="translate({province.centerX}, {province.centerY - 12})">
-									<circle cx="0" cy="0" r="4" fill="#fbbf24" stroke="#78350f" stroke-width="0.5" />
-									<text
-										x="0"
-										y="1.5"
-										text-anchor="middle"
-										fill="#78350f"
-										font-size="5"
-										font-weight="bold"
-									>
-										{province.vp}
-									</text>
-								</g>
-							{/if}
-						{/each}
+								<circle cx="0" cy="0" r="4" fill="#fbbf24" stroke="#78350f" stroke-width="0.5" />
+								<text
+									x="0"
+									y="1.5"
+									text-anchor="middle"
+									fill="#78350f"
+									font-size="5"
+									font-weight="bold"
+								>
+									{province.vp}
+								</text>
+							</g>
+						{/if}
 					{/each}
 
-					<!-- Movement Path -->
+					<!-- Movement path -->
 					{#if selectedPath.length > 0 && selectedDivision}
-						{@const currentProvince = getProvince(selectedDivision.provinceId)}
-						{#if currentProvince}
+						{@const start = provinceById[selectedDivision.provinceId ?? -1]}
+						{#if start}
 							<path
-								d="M {currentProvince.centerX} {currentProvince.centerY} {selectedPath
+								d="M {start.centerX} {start.centerY} {selectedPath
 									.map((id) => {
-										const p = getProvince(id);
+										const p = provinceById[id];
 										return p ? `L ${p.centerX} ${p.centerY}` : '';
 									})
 									.join(' ')}"
@@ -485,20 +777,36 @@
 								stroke-width="3"
 								fill="none"
 								stroke-dasharray="5,5"
-								opacity="0.8"
+								opacity="0.9"
+								style="pointer-events: none;"
 							/>
 						{/if}
 					{/if}
 
 					<!-- Divisions -->
 					{#if showDivisions}
-						{#each gameState.nations || [] as nation}
-							{#each nation.divisions || [] as division}
-								{@const province = nation.provinces?.find((p: any) => p.id === division.provinceId)}
-								{#if province}
+						{#each Object.entries(divisionsByProvince) as [provinceId, divisionList] (provinceId)}
+							{@const province = provinceById[Number(provinceId)]}
+							{#if province}
+								{#each divisionList as division, index (division.id)}
+									{@const nation = getNation(division.nationId)}
 									<g
-										transform="translate({province.centerX - 7}, {province.centerY + 15})"
-										onclick={(e) => selectDivision(division, e)}
+										transform="translate({province.centerX -
+											7 +
+											(index % 4) * 8}, {province.centerY + 15 + Math.floor(index / 4) * 8})"
+										onclick={(event) => selectDivision(division, event)}
+										role="button"
+										tabindex="0"
+										aria-label="Select division {division.name}"
+										onkeydown={(event) => {
+											if (event.key === 'Enter' || event.key === ' ') {
+												event.preventDefault();
+												selectedDivisionId = division.id;
+												selectedProvinceId = null;
+												openPanel('division');
+											}
+										}}
+										class="outline-none focus:opacity-80"
 										style="cursor: pointer;"
 									>
 										<rect
@@ -506,158 +814,412 @@
 											y="0"
 											width="14"
 											height="14"
-											fill={nation.color}
-											stroke={selectedDivision?.id === division.id ? '#fbbf24' : '#fff'}
-											stroke-width={selectedDivision?.id === division.id ? 2 : 1}
+											fill={nation?.color ?? '#64748b'}
+											stroke={selectedDivisionId === division.id ? '#fbbf24' : '#fff'}
+											stroke-width={selectedDivisionId === division.id ? 2 : 1}
 											rx="2"
 										/>
 										<path d="M 3.5 4 L 7 9 L 10.5 4 L 7 6 Z" fill="white" />
 									</g>
-								{/if}
-							{/each}
+								{/each}
+							{/if}
 						{/each}
 					{/if}
 				</svg>
 
-				<!-- Overlays -->
+				<!-- Hovered province tooltip -->
+				{#if hoveredProvince && !dragging}
+					{@const owner = provinceOwner(hoveredProvince)}
+					<div
+						class="pointer-events-none absolute bottom-3 left-3 max-w-56 rounded-lg border border-slate-700 bg-slate-900/95 px-3 py-2 text-xs shadow-xl"
+					>
+						<div class="flex items-center gap-2 font-bold">
+							<span class="h-2.5 w-2.5 rounded-full" style="background: {owner?.color ?? '#475569'}"
+							></span>
+							{hoveredProvince.name}
+						</div>
+						<div class="mt-1 text-slate-400">{owner?.name ?? 'Unclaimed'}</div>
+						<div class="mt-1 flex gap-3 text-[10px] text-slate-500">
+							<span class="capitalize">{hoveredProvince.terrainType ?? 'plains'}</span>
+							<span>Industry {hoveredProvince.industry ?? 0}</span>
+							<span>VP {hoveredProvince.vp ?? 0}</span>
+						</div>
+					</div>
+				{/if}
+
+				<!-- Movement overlay -->
 				{#if movementMode}
 					<div
-						class="absolute top-4 left-1/2 -translate-x-1/2 rounded-lg bg-amber-500 p-4 shadow-xl"
+						class="absolute top-3 left-1/2 z-10 w-[min(560px,calc(100%-1.5rem))] -translate-x-1/2 rounded-xl border border-amber-400/50 bg-slate-900/95 p-3 shadow-2xl"
 					>
-						<div class="mb-3 text-center font-semibold text-amber-950">
-							Click provinces to plan route
+						<div class="mb-2 flex items-center gap-2 text-sm font-semibold text-amber-300">
+							<IconTarget class="h-4 w-4" />
+							Plan route for {selectedDivision?.name ?? 'division'}
 						</div>
+						{#if selectedPath.length === 0}
+							<p class="mb-2 text-xs text-slate-400">Click adjacent provinces to build a route.</p>
+						{:else}
+							<div class="mb-2 flex flex-wrap gap-1">
+								{#each selectedPath as provinceId, index (provinceId)}
+									<span class="badge badge-sm badge-warning badge-outline">
+										{index + 1}. {provinceById[provinceId]?.name ?? provinceId}
+									</span>
+								{/each}
+								<span class="badge badge-sm badge-ghost">{selectedPath.length * 5} min</span>
+							</div>
+						{/if}
 						<div class="flex gap-2">
-							<button class="btn btn-success btn-sm gap-2" onclick={confirmMovement}>
-								<IconCheckmark class="h-4 w-4" /> Confirm
+							<button
+								class="btn btn-success btn-xs gap-1"
+								onclick={confirmMovement}
+								disabled={selectedPath.length === 0}
+							>
+								<IconCheckmark class="h-3.5 w-3.5" /> Confirm
 							</button>
-							<button class="btn btn-error btn-sm" onclick={cancelMovement}>Cancel</button>
+							<button
+								class="btn btn-ghost btn-xs gap-1"
+								onclick={undoPathStep}
+								disabled={selectedPath.length === 0}
+							>
+								<IconArrowUndo class="h-3.5 w-3.5" /> Undo
+							</button>
+							<button class="btn btn-error btn-xs" onclick={cancelMovement}>Cancel</button>
 						</div>
 					</div>
 				{/if}
 
 				{#if activePanel === 'training' && !selectedTrainingProvince}
 					<div
-						class="absolute top-4 left-1/2 -translate-x-1/2 rounded-lg bg-purple-600 px-6 py-3 text-white shadow-xl"
+						class="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-lg bg-purple-600/95 px-4 py-2 text-xs font-medium text-white shadow-xl"
 					>
-						Click a province to select training location
+						Click one of your provinces to choose a training location
 					</div>
 				{/if}
 
-				<div class="absolute right-4 bottom-4 flex flex-col gap-2">
-					<button class="btn btn-circle btn-sm" onclick={() => (showDivisions = !showDivisions)}>
-						<IconShield class="h-4 w-4" />
-					</button>
-					<button class="btn btn-circle btn-sm" onclick={resetView}>
+				<!-- Map controls -->
+				<div class="absolute right-3 bottom-3 flex flex-col gap-1.5">
+					<div class="join join-vertical">
+						<button
+							class="btn btn-sm join-item"
+							onclick={() => zoomBy(1.25)}
+							aria-label="Zoom in"
+							title="Zoom in (+)"
+						>
+							<IconZoomIn class="h-4 w-4" />
+						</button>
+						<button
+							class="btn btn-sm join-item"
+							onclick={() => zoomBy(0.8)}
+							aria-label="Zoom out"
+							title="Zoom out (-)"
+						>
+							<IconZoomOut class="h-4 w-4" />
+						</button>
+					</div>
+					<button
+						class="btn btn-sm"
+						onclick={resetView}
+						aria-label="Reset map view"
+						title="Reset view (0)"
+					>
 						<IconMap class="h-4 w-4" />
+					</button>
+					<button
+						class="btn btn-sm {showDivisions ? 'btn-active' : ''}"
+						onclick={() => (showDivisions = !showDivisions)}
+						aria-pressed={showDivisions}
+						aria-label="Toggle division markers"
+						title="Toggle divisions"
+					>
+						<IconShield class="h-4 w-4" />
 					</button>
 				</div>
 			</div>
 
-			<!-- Side Panel -->
-			<div class="w-96 border-l border-slate-800 bg-slate-900">
+			<!-- Side panel -->
+			<aside
+				class="flex w-full shrink-0 flex-col border-t border-slate-800 bg-slate-900 md:w-96 md:border-t-0 md:border-l {panelCollapsed
+					? ''
+					: 'h-[45dvh] md:h-auto'}"
+			>
 				<!-- Tabs -->
-				<div class="flex border-b border-slate-800 bg-slate-950">
+				<div class="flex items-stretch border-b border-slate-800 bg-slate-950">
+					{#each [{ id: 'nation', label: 'Nation', icon: IconGlobe }, { id: 'production', label: 'Production', icon: IconFactory }, { id: 'training', label: 'Training', icon: IconShield }] as tab (tab.id)}
+						<button
+							class="flex flex-1 flex-col items-center gap-1 px-2 py-2 text-[11px] transition {activePanel ===
+							tab.id
+								? 'bg-slate-800 text-white'
+								: 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'}"
+							aria-current={activePanel === tab.id ? 'page' : undefined}
+							onclick={() => {
+								openPanel(tab.id as Panel);
+								selectedProvinceId = null;
+								selectedDivisionId = null;
+							}}
+						>
+							<tab.icon class="h-4 w-4" />
+							{tab.label}
+						</button>
+					{/each}
 					<button
-						class="flex-1 px-3 py-3 text-xs {activePanel === 'nation'
-							? 'bg-slate-800 text-white'
-							: 'text-slate-400'}"
-						onclick={() => {
-							activePanel = 'nation';
-							selectedProvince = null;
-							selectedDivision = null;
-						}}
+						class="px-2 text-slate-400 hover:text-white md:hidden"
+						onclick={() => (panelCollapsed = !panelCollapsed)}
+						aria-expanded={!panelCollapsed}
+						aria-label={panelCollapsed ? 'Expand panel' : 'Collapse panel'}
 					>
-						<IconGlobe class="mx-auto mb-1 h-4 w-4" /> Nation
-					</button>
-					<button
-						class="flex-1 px-3 py-3 text-xs {activePanel === 'production'
-							? 'bg-slate-800 text-white'
-							: 'text-slate-400'}"
-						onclick={() => {
-							activePanel = 'production';
-						}}
-					>
-						<IconFactory class="mx-auto mb-1 h-4 w-4" /> Production
-					</button>
-					<button
-						class="flex-1 px-3 py-3 text-xs {activePanel === 'training'
-							? 'bg-slate-800 text-white'
-							: 'text-slate-400'}"
-						onclick={() => {
-							activePanel = 'training';
-						}}
-					>
-						<IconShield class="mx-auto mb-1 h-4 w-4" /> Training
+						{#if panelCollapsed}
+							<IconAdd class="h-4 w-4" />
+						{:else}
+							<IconSubtract class="h-4 w-4" />
+						{/if}
 					</button>
 				</div>
 
 				<!-- Content -->
-				<div class="h-[calc(100vh-8rem)] overflow-y-auto p-4">
-					{#if activePanel === 'production'}
-						<!-- Stockpile -->
-						<div class="mb-4 rounded-lg bg-slate-800 p-4">
-							<h3 class="mb-3 text-sm font-bold text-white">Equipment Stockpile</h3>
-							<div class="grid grid-cols-2 gap-2">
-								{#each Object.entries(equipmentStockpile) as [type, amount]}
-									<div class="rounded bg-slate-950 p-3">
-										<div class="mb-1 text-[10px] text-slate-400 capitalize">
-											{type.replace('_', ' ')}
-										</div>
-										<div
-											class="mb-1 font-mono text-xl font-bold"
-											style="color: {getEquipmentColor(type)}"
+				<div class="min-h-0 flex-1 overflow-y-auto p-3 {panelCollapsed ? 'hidden md:block' : ''}">
+					{#if activePanel === 'province' && selectedProvince}
+						<!-- Province details -->
+						<div class="mb-3 flex items-center gap-2">
+							<button
+								class="btn btn-ghost btn-xs btn-square"
+								onclick={backToNation}
+								aria-label="Back"
+							>
+								<IconArrowLeft class="h-4 w-4" />
+							</button>
+							<h2 class="text-base font-bold">{selectedProvince.name}</h2>
+							<span
+								class="badge badge-sm"
+								style="background: {nationColor(selectedProvince.nationId)}; color: #fff"
+							>
+								{provinceOwner(selectedProvince)?.tag ?? 'NEU'}
+							</span>
+						</div>
+
+						<div class="mb-3 grid grid-cols-2 gap-2">
+							{#each [{ label: 'Industry', value: selectedProvince.industry ?? 0, color: 'text-emerald-400' }, { label: 'Infrastructure', value: selectedProvince.infrastructure ?? 0, color: 'text-blue-400' }, { label: 'Manpower', value: selectedProvince.manpower ?? 0, color: 'text-purple-400' }, { label: 'Supply', value: selectedProvince.supplyValue ?? 0, color: 'text-amber-400' }] as stat (stat.label)}
+								<div class="rounded-lg bg-slate-800 p-2.5">
+									<div class="text-[10px] text-slate-400">{stat.label}</div>
+									<div class="text-lg font-bold {stat.color}">{formatNumber(stat.value)}</div>
+								</div>
+							{/each}
+						</div>
+
+						<div class="mb-3 flex flex-wrap gap-1.5 text-xs">
+							<span class="badge badge-outline capitalize"
+								>{selectedProvince.terrainType ?? 'plains'}</span
+							>
+							{#if (selectedProvince.vp ?? 0) > 0}
+								<span class="badge badge-warning badge-outline">{selectedProvince.vp} VP</span>
+							{/if}
+							{#if selectedProvince.supplyHub}
+								<span class="badge badge-info badge-outline">Supply hub</span>
+							{/if}
+							<span class="badge badge-ghost"
+								>{provinceOwner(selectedProvince)?.name ?? 'Unclaimed'}</span
+							>
+						</div>
+
+						{#if selectedProvince.nationId === playerNation?.id}
+							<div class="mb-3 rounded-lg bg-slate-800 p-3">
+								<h3 class="mb-2 text-xs font-bold tracking-wide text-slate-400 uppercase">
+									Build factory · 10 political power
+								</h3>
+								<div class="grid grid-cols-2 gap-2">
+									<button
+										class="btn btn-sm"
+										disabled={(playerNation?.politicalPower ?? 0) < 10}
+										onclick={() => buildFactory('civ')}
+									>
+										<IconFactory class="h-4 w-4 text-emerald-400" /> Civilian
+									</button>
+									<button
+										class="btn btn-sm"
+										disabled={(playerNation?.politicalPower ?? 0) < 10}
+										onclick={() => buildFactory('mil')}
+									>
+										<IconFactory class="h-4 w-4 text-red-400" /> Military
+									</button>
+								</div>
+								<p class="mt-2 text-[10px] text-slate-500">
+									You have {playerNation?.politicalPower ?? 0} political power.
+								</p>
+							</div>
+						{/if}
+
+						<div class="rounded-lg bg-slate-800 p-3">
+							<h3 class="mb-2 text-xs font-bold tracking-wide text-slate-400 uppercase">
+								Stationed divisions
+							</h3>
+							{#if (divisionsByProvince[selectedProvince.id] ?? []).length > 0}
+								<div class="space-y-1.5">
+									{#each divisionsByProvince[selectedProvince.id] ?? [] as division (division.id)}
+										<button
+											class="flex w-full items-center gap-2 rounded bg-slate-950 px-2 py-1.5 text-left text-xs hover:bg-slate-900"
+											onclick={() => {
+												selectedDivisionId = division.id;
+												selectedProvinceId = null;
+												openPanel('division');
+											}}
 										>
+											<IconShield class="h-3.5 w-3.5 text-slate-400" />
+											<span class="flex-1 truncate">{division.name}</span>
+											<span class="text-slate-500">{division.strength ?? 0}%</span>
+										</button>
+									{/each}
+								</div>
+							{:else}
+								<p class="text-xs text-slate-500">No divisions here.</p>
+							{/if}
+						</div>
+					{:else if activePanel === 'division' && selectedDivision}
+						<!-- Division details -->
+						<div class="mb-3 flex items-center gap-2">
+							<button
+								class="btn btn-ghost btn-xs btn-square"
+								onclick={() => {
+									if (selectedDivision?.provinceId != null) {
+										selectedProvinceId = selectedDivision.provinceId;
+										openPanel('province');
+									} else {
+										backToNation();
+									}
+									selectedDivisionId = null;
+								}}
+								aria-label="Back to province"
+							>
+								<IconArrowLeft class="h-4 w-4" />
+							</button>
+							<h2 class="truncate text-base font-bold">{selectedDivision.name}</h2>
+						</div>
+
+						<div class="mb-3 space-y-3 rounded-lg bg-slate-800 p-3">
+							{#each [{ label: 'Strength', value: selectedDivision.strength ?? 0, cls: 'progress-success' }, { label: 'Organization', value: selectedDivision.organization ?? 0, cls: 'progress-info' }, { label: 'Experience', value: selectedDivision.experience ?? 0, cls: 'progress-warning' }] as bar (bar.label)}
+								<div>
+									<div class="mb-1 flex justify-between text-xs text-slate-400">
+										<span>{bar.label}</span>
+										<span>{bar.value}%</span>
+									</div>
+									<progress class="progress {bar.cls} h-2" value={bar.value} max="100"></progress>
+								</div>
+							{/each}
+						</div>
+
+						<div class="mb-3 rounded-lg bg-slate-800 p-3">
+							<h3 class="mb-2 text-xs font-bold tracking-wide text-slate-400 uppercase">
+								Equipment
+							</h3>
+							{#each Object.entries(selectedDivision.equipmentLevels ?? {}) as [type, level] (type)}
+								<div class="mb-1 flex justify-between text-xs">
+									<span class="text-slate-300">{equipmentLabel(type)}</span>
+									<span class="font-mono text-slate-400">{level}%</span>
+								</div>
+							{/each}
+						</div>
+
+						{#if selectedDivision.moving}
+							<div class="alert alert-info text-xs">
+								<IconTarget class="h-4 w-4" />
+								<span>
+									Moving to {provinceById[selectedDivision.targetProvinceId ?? -1]?.name ??
+										'target'} ·
+									{selectedDivision.movementArrival
+										? formatMinutesRemaining(selectedDivision.movementArrival)
+										: 'arriving'}
+								</span>
+							</div>
+						{:else if selectedDivision.nationId === playerNation?.id && !movementMode}
+							<button class="btn btn-primary btn-sm btn-block gap-2" onclick={startMovement}>
+								<IconTarget class="h-4 w-4" /> Plan movement
+							</button>
+						{/if}
+					{:else if activePanel === 'production'}
+						<!-- Production -->
+						<div class="mb-3 rounded-lg bg-slate-800 p-3">
+							<h3 class="mb-2 flex items-center justify-between text-sm font-bold">
+								Equipment stockpile
+								<span class="text-[10px] font-normal text-slate-400">per tick</span>
+							</h3>
+							<div class="grid grid-cols-2 gap-2">
+								{#each Object.entries(equipmentStockpile) as [type, amount] (type)}
+									<div class="rounded bg-slate-950 p-2.5">
+										<div class="mb-0.5 text-[10px] text-slate-400">{equipmentLabel(type)}</div>
+										<div class="font-mono text-lg font-bold" style="color: {equipmentColor(type)}">
 											{formatNumber(amount)}
 										</div>
-										<div class="text-[9px] text-slate-500">
-											+{equipmentProduction[type]?.perTick || 0}/min
+										<div class="text-[10px] text-emerald-400">
+											+{equipmentProduction[type]?.perTick ?? 0}/tick
 										</div>
 									</div>
 								{/each}
 							</div>
 						</div>
 
-						<!-- Allocation -->
-						<div class="rounded-lg bg-slate-800 p-4">
-							<h3 class="mb-3 text-sm font-bold text-white">
-								Production ({playerNation.milFactories} factories)
-							</h3>
+						<div class="rounded-lg bg-slate-800 p-3">
+							<div class="mb-2 flex items-center justify-between">
+								<h3 class="text-sm font-bold">
+									Allocation
+									<span class="text-[10px] font-normal text-slate-400">
+										· {playerNation?.milFactories ?? 0} mil factories
+									</span>
+								</h3>
+								<span
+									class="badge badge-sm {totalAllocation(allocation) === 100
+										? 'badge-success'
+										: 'badge-warning'}"
+								>
+									{totalAllocation(allocation)}%
+								</span>
+							</div>
 							<div class="space-y-3">
-								{#each Object.entries(productionAllocation) as [type, percent]}
+								{#each Object.entries(allocation) as [type, percent] (type)}
 									<div>
 										<div class="mb-1 flex justify-between text-xs text-slate-300">
-											<span class="capitalize">{type.replace('_', ' ')}</span>
-											<span>{percent}%</span>
+											<span>{equipmentLabel(type)}</span>
+											<span class="font-mono"
+												>{percent}% · {equipmentProduction[type]?.factories.toFixed(1) ?? 0} factories</span
+											>
 										</div>
 										<input
 											type="range"
 											min="0"
 											max="100"
+											step="5"
 											value={percent}
-											class="range range-xs"
-											oninput={(e) => updateProduction(type, parseInt(e.currentTarget.value))}
+											class="range range-xs range-primary"
+											aria-label="{equipmentLabel(type)} production allocation"
+											oninput={(event) =>
+												handleAllocationInput(type, Number(event.currentTarget.value))}
+											onchange={() => updateProduction(type)}
 										/>
 									</div>
 								{/each}
 							</div>
+							<p class="mt-3 text-[10px] text-slate-500">
+								Changes are saved when you release a slider. Allocations above 100% are rescaled
+								automatically.
+							</p>
 						</div>
 					{:else if activePanel === 'training'}
-						<!-- Train New -->
-						<div class="mb-4 rounded-lg bg-slate-800 p-4">
-							<h3 class="mb-3 text-sm font-bold text-white">Train New Division</h3>
+						<!-- Training -->
+						<div class="mb-3 rounded-lg bg-slate-800 p-3">
+							<h3 class="mb-2 text-sm font-bold">Train new division</h3>
 
-							<select class="select select-sm mb-3 w-full" bind:value={selectedTemplate}>
-								<option value="infantry">Infantry Division</option>
-								<option value="motorized">Motorized Division</option>
-								<option value="armored">Armored Division</option>
+							<select
+								class="select select-sm mb-2 w-full"
+								bind:value={selectedTemplate}
+								aria-label="Division template"
+							>
+								{#each Object.entries(TEMPLATE_LABELS) as [key, label] (key)}
+									<option value={key}>{label}</option>
+								{/each}
 							</select>
 
 							{#if selectedTrainingProvince}
-								{@const province = getProvince(selectedTrainingProvince)}
-								<div class="alert alert-success mb-3 py-2 text-xs">
+								{@const province = provinceById[selectedTrainingProvince]}
+								<div class="alert alert-success mb-2 py-1.5 text-xs">
 									<IconMap class="h-4 w-4" />
-									<span>{province?.name || 'Unknown'}</span>
+									<span class="flex-1">{province?.name ?? 'Unknown'}</span>
 									<button
 										class="btn btn-ghost btn-xs"
 										onclick={() => (selectedTrainingProvince = null)}
@@ -666,30 +1228,38 @@
 									</button>
 								</div>
 							{:else}
-								<div class="alert mb-3 py-2 text-xs">
+								<div class="alert mb-2 py-1.5 text-xs">
 									<IconMap class="h-4 w-4" />
-									<span>Click a province on map</span>
+									<span>Click a province on the map</span>
 								</div>
 							{/if}
 
-							<!-- Cost -->
-							<div class="mb-3 rounded bg-slate-950 p-3">
-								<div class="mb-2 text-xs font-bold text-slate-400">Equipment Cost:</div>
-								{#each Object.entries(currentTemplate) as [type, amount]}
+							<div class="mb-2 rounded bg-slate-950 p-2.5">
+								<div class="mb-1 text-[10px] font-bold tracking-wide text-slate-400 uppercase">
+									Equipment cost
+								</div>
+								{#each Object.entries(currentTemplate) as [type, amount] (type)}
 									{#if amount > 0}
-										{@const current = equipmentStockpile[type] || 0}
+										{@const current = equipmentStockpile[type as EquipmentType] ?? 0}
 										{@const enough = current >= amount}
 										<div
-											class="mb-2 flex justify-between text-xs"
+											class="flex justify-between text-xs"
 											class:text-green-400={enough}
 											class:text-red-400={!enough}
 										>
-											<span class="capitalize">{type.replace('_', ' ')}</span>
-											<span class="font-mono">{amount} / {formatNumber(current)}</span>
+											<span>{equipmentLabel(type)}</span>
+											<span class="font-mono">{formatNumber(amount)} / {formatNumber(current)}</span
+											>
 										</div>
 										{#if !enough}
-											<div class="text-[10px] text-amber-400">
-												Ready: {formatProductionTime(calculateTimeUntilEnough(type, amount))}
+											<div class="mb-1 text-[10px] text-amber-400">
+												Ready in {formatTicks(
+													ticksUntilAffordable(
+														amount,
+														current,
+														equipmentProduction[type]?.perTick ?? 0
+													)
+												)}
 											</div>
 										{/if}
 									{/if}
@@ -701,32 +1271,31 @@
 								disabled={!selectedTrainingProvince || !canAffordTraining}
 								onclick={startTraining}
 							>
-								Start Training (10 min)
+								Start training · 10 min
 							</button>
 						</div>
 
-						<!-- Queue -->
-						<div class="rounded-lg bg-slate-800 p-4">
-							<h3 class="mb-3 text-sm font-bold text-white">Training Queue</h3>
+						<div class="rounded-lg bg-slate-800 p-3">
+							<h3 class="mb-2 text-sm font-bold">Training queue</h3>
 							{#if trainingQueue.length > 0}
 								<div class="space-y-2">
-									{#each trainingQueue as training}
-										{@const province = getProvince(training.provinceId)}
-										<div class="rounded bg-slate-950 p-3">
-											<div class="mb-2 flex justify-between text-sm">
-												<span class="text-white">{training.divisionName}</span>
+									{#each trainingQueue as training (training.id)}
+										{@const province = provinceById[training.provinceId ?? -1]}
+										<div class="rounded bg-slate-950 p-2.5">
+											<div class="mb-1.5 flex justify-between text-xs">
+												<span class="truncate text-white">{training.divisionName}</span>
 												<span class="badge badge-primary badge-sm"
-													>{Math.floor(training.progress || 0)}%</span
+													>{Math.floor(training.progress ?? 0)}%</span
 												>
 											</div>
 											<progress
-												class="progress progress-primary mb-1 h-2 w-full"
-												value={training.progress || 0}
+												class="progress progress-primary h-1.5 w-full"
+												value={training.progress ?? 0}
 												max="100"
 											></progress>
-											<div class="text-xs text-slate-400">
-												{province?.name || 'Unknown'} • {10 -
-													Math.floor((training.progress || 0) / 10)}m left
+											<div class="mt-1 text-[10px] text-slate-400">
+												{province?.name ?? 'Unknown'} · {10 -
+													Math.floor((training.progress ?? 0) / 10)} min left
 											</div>
 										</div>
 									{/each}
@@ -735,62 +1304,87 @@
 								<p class="text-center text-xs text-slate-500">No divisions training</p>
 							{/if}
 						</div>
-					{:else if activePanel === 'division' && selectedDivision}
-						<div class="rounded-lg bg-slate-800 p-4">
-							<h2 class="mb-4 text-lg font-bold text-white">{selectedDivision.name}</h2>
-
-							<div class="mb-4 space-y-2">
-								<div>
-									<div class="mb-1 flex justify-between text-xs text-slate-400">
-										<span>Strength</span>
-										<span>{selectedDivision.strength}%</span>
-									</div>
-									<progress
-										class="progress progress-success h-2"
-										value={selectedDivision.strength}
-										max="100"
-									></progress>
-								</div>
-								<div>
-									<div class="mb-1 flex justify-between text-xs text-slate-400">
-										<span>Organization</span>
-										<span>{selectedDivision.organization}%</span>
-									</div>
-									<progress
-										class="progress progress-info h-2"
-										value={selectedDivision.organization}
-										max="100"
-									></progress>
-								</div>
-							</div>
-
-							{#if !selectedDivision.moving && !movementMode}
-								<button class="btn btn-primary btn-sm btn-block" onclick={startMovement}>
-									Plan Movement
-								</button>
-							{:else if selectedDivision.moving}
-								<div class="alert alert-success text-xs">Moving...</div>
-							{/if}
-						</div>
 					{:else}
-						<div class="rounded-lg bg-slate-800 p-4">
-							<h2 class="mb-4 text-lg font-bold text-white">{playerNation.name}</h2>
-							<div class="grid grid-cols-2 gap-3">
-								<div class="rounded bg-slate-950 p-3">
-									<div class="text-xs text-slate-400">Political Power</div>
-									<div class="text-2xl font-bold text-blue-400">{playerNation.politicalPower}</div>
+						<!-- Nation overview -->
+						{#if playerNation}
+							<div class="mb-3 rounded-lg bg-slate-800 p-3">
+								<div class="mb-3 flex items-center gap-2">
+									<span class="h-3.5 w-3.5 rounded-full" style="background: {playerNation.color}"
+									></span>
+									<h2 class="text-base font-bold">{playerNation.name}</h2>
+									<span class="badge badge-ghost badge-sm">{playerNation.tag}</span>
 								</div>
-								<div class="rounded bg-slate-950 p-3">
-									<div class="text-xs text-slate-400">Manpower</div>
-									<div class="text-xl font-bold text-purple-400">
-										{formatNumber(playerNation.manpower ?? 0)}
-									</div>
+								<div class="grid grid-cols-2 gap-2">
+									{#each [{ label: 'Political power', value: playerNation.politicalPower ?? 0, color: 'text-blue-400' }, { label: 'Manpower', value: playerNation.manpower ?? 0, color: 'text-purple-400' }, { label: 'Stability', value: `${playerNation.stability ?? 0}%`, color: 'text-emerald-400' }, { label: 'War support', value: `${playerNation.warSupport ?? 0}%`, color: 'text-red-400' }] as stat (stat.label)}
+										<div class="rounded bg-slate-950 p-2.5">
+											<div class="text-[10px] text-slate-400">{stat.label}</div>
+											<div class="text-lg font-bold {stat.color}">
+												{typeof stat.value === 'number' ? formatNumber(stat.value) : stat.value}
+											</div>
+										</div>
+									{/each}
 								</div>
 							</div>
-						</div>
+
+							<div class="mb-3 grid grid-cols-2 gap-2">
+								<div class="rounded-lg bg-slate-800 p-3">
+									<div class="flex items-center gap-1.5 text-[10px] text-slate-400">
+										<IconFactory class="h-3.5 w-3.5 text-emerald-400" /> Civilian factories
+									</div>
+									<div class="text-xl font-bold text-emerald-400">
+										{playerNation.civFactories ?? 0}
+									</div>
+								</div>
+								<div class="rounded-lg bg-slate-800 p-3">
+									<div class="flex items-center gap-1.5 text-[10px] text-slate-400">
+										<IconShield class="h-3.5 w-3.5 text-red-400" /> Military factories
+									</div>
+									<div class="text-xl font-bold text-red-400">{playerNation.milFactories ?? 0}</div>
+								</div>
+							</div>
+
+							<div class="rounded-lg bg-slate-800 p-3">
+								<h3 class="mb-2 text-xs font-bold tracking-wide text-slate-400 uppercase">
+									Your divisions
+								</h3>
+								{#if playerDivisions.length > 0}
+									<div class="space-y-1.5">
+										{#each playerDivisions as division (division.id)}
+											<button
+												class="flex w-full items-center gap-2 rounded bg-slate-950 px-2 py-1.5 text-left text-xs hover:bg-slate-900"
+												onclick={() => {
+													selectedDivisionId = division.id;
+													selectedProvinceId = null;
+													openPanel('division');
+												}}
+											>
+												<IconShield class="h-3.5 w-3.5 text-slate-400" />
+												<span class="flex-1 truncate">{division.name}</span>
+												{#if division.moving}
+													<IconTarget class="h-3.5 w-3.5 text-amber-400" />
+												{:else}
+													<span class="text-slate-500">{division.strength ?? 0}%</span>
+												{/if}
+											</button>
+										{/each}
+									</div>
+								{:else}
+									<p class="text-xs text-slate-500">
+										No divisions yet. Train one in the Training tab.
+									</p>
+								{/if}
+							</div>
+						{:else}
+							<div class="alert alert-warning text-xs">
+								<IconWarning class="h-4 w-4" />
+								<span>No nation is available for you in this game.</span>
+							</div>
+						{/if}
 					{/if}
 				</div>
-			</div>
+			</aside>
 		</div>
 	</div>
 {/if}
+
+<Toasts bind:toasts />

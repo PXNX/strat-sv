@@ -10,13 +10,16 @@
 		"prepare": "bun --smol x svelte-kit sync || echo ''",
 		"check": "bun --smol x svelte-kit sync && bun --smol x svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "bun --smol x svelte-kit sync && bun --smol x svelte-check --tsconfig ./tsconfig.json --watch",
-		"format": "prettier --write .",
-		"lint": "prettier --check . && eslint .",
-		"db:dev": "bun scripts/dev-db.ts",
-		"db:seed": "bun scripts/seed.ts",
-		"test": "vitest run",
-		"test:watch": "vitest",
-		"test:e2e": "playwright test"
+		"format": "bun --smol run fmt",
+		"lint": "bun --smol lint --no-script",
+		"db:dev": "bun --smol scripts/dev-db.ts",
+		"db:seed": "bun --smol scripts/seed.ts",
+		"test": "bun --smol x vitest run",
+		"test:watch": "bun --smol x vitest",
+		"test:e2e": "bun --smol x playwright test",
+		"fmt": "bun --smol fmt --no-script",
+		"fmt:check": "bun --smol fmt --check --no-script",
+		"lint:fix": "bun --smol lint --fix --no-script"
 	},
 	"devDependencies": {
 		"@boxfish-studio/sveltekit-cookie-manager": "1.0.3",
@@ -76,5 +79,6 @@
 	"imports": {
 		"#lib": "./src/lib/index.js",
 		"#lib/*": "./src/lib/*"
-	}
+	},
+	"packageManager": "bun@1.5.0"
 }

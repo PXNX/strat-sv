@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('#lib/server/db.ts', () => ({ db: {} }));
+
 import {
 	bucketEventsByDay,
 	countByType,

@@ -85,7 +85,7 @@ const shutdown = async () => {
 	await pg.stop();
 	process.exit(0);
 };
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+process.on('SIGINT' as never, shutdown);
+process.on('SIGTERM' as never, shutdown);
 
 await new Promise(() => {});

@@ -275,7 +275,7 @@
 		streamState = 'connecting';
 
 		const connection = source(`/game/stream?gameId=${data.game.id}`, {
-			options: { openWhenHidden: true }
+			openWhenHidden: true
 		});
 		connection.select('game-state').subscribe((value: string | null) => {
 			if (!value) return;

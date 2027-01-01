@@ -1,24 +1,14 @@
-# Step 1: Build the application
-FROM oven/bun AS builder
-
-# Set the working directory in the container
+FROM oven/bun:1.5 AS build
 WORKDIR /app
-
-# Copy all the application files to the container
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
 COPY . .
-
-# Run your build process
-RUN bun i
 RUN bun run build
 
-# Step 2: Create a smaller image for running the application
-FROM oven/bun
-
-# Copy only the necessary files from the builder image to the final image
-COPY --from=builder /app/build .
-
-# Expose the port the application will run on
+FROM gcr.io/distroless/base-debian12
+COPY --from=build /app/build/server /server
+ENV NODE_ENV=production \
+	PORT=3000 \
+	HOST=0.0.0.0
 EXPOSE 3000
-
-#Start the BUN server
-CMD ["bun", "run", "start"]
+CMD ["/server"]

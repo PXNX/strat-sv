@@ -26,8 +26,8 @@ import { createEuropeGame } from '#lib/server/gameSetup.ts';
 import { encodeHexLowerCase } from '@oslojs/encoding';
 import { sha256 } from '@oslojs/crypto/sha2';
 import { eq, inArray } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/postgres-js';
-import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/bun-sql';
+import { SQL } from 'bun';
 import { existsSync } from 'node:fs';
 
 export const SEED_USERS = {
@@ -61,7 +61,7 @@ export async function seedDatabase() {
 	// drizzle client instead of the app's db module.
 	if (existsSync('.env')) process.loadEnvFile('.env');
 
-	const client = postgres(
+	const client = new SQL(
 		process.env.DATABASE_URL ?? 'postgresql://postgres:postgres@localhost:54329/strat'
 	);
 	const db = drizzle(client, { schema });

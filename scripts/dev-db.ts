@@ -12,7 +12,7 @@
 import EmbeddedPostgres from 'embedded-postgres';
 import { spawn } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
-import postgres from 'postgres';
+import { SQL } from 'bun';
 
 const PORT = Number(process.env.DEV_DB_PORT ?? 54329);
 const DATA_DIR = process.env.DEV_DB_DIR ?? '.devdb';
@@ -44,7 +44,7 @@ console.log(`[dev-db] PostgreSQL listening on port ${PORT}`);
 
 // Note: embedded-postgres' own pg client hangs against PostgreSQL 19, so use
 // the postgres package for administrative queries.
-const sql = postgres(`postgresql://postgres:postgres@localhost:${PORT}/postgres`, { max: 1 });
+const sql = new SQL(`postgresql://postgres:postgres@localhost:${PORT}/postgres`, { max: 1 });
 const existing = await sql`select 1 from pg_database where datname = ${DB_NAME}`;
 if (existing.length === 0) {
 	await sql.unsafe(`CREATE DATABASE ${DB_NAME}`);
